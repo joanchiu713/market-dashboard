@@ -1,1 +1,11 @@
-{"updated_at":"2026-11-10T06:00:00+00:00","added":{"sox":[],"tsm":[],"txf":[]},"warnings":[]}
+{
+ "updated_at": "2026-12-05T07:25:00+00:00",
+ "added": {
+  "sox": [],
+  "tsm": [],
+  "txf": []
+ },
+ "warnings": [
+  "期交所 CSV 失敗，改用 OpenAPI：'list' object has no attribute 'strip'"
+ ]
+}
