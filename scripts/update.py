@@ -1,7 +1,7 @@
 """每日更新 data/sox.json、data/tsm.json、data/txf.json。
 
 資料來源
-- 費城半導體指數（^SOX）、台積電 ADR（TSM）：Yahoo Finance chart API（日線收盤）
+- 費城半導體指數（^SOX）、台積電 ADR（TSM）：Yahoo Finance → Nasdaq → Stooq，依序嘗試（日線收盤）
 - 臺指期近月盤後時段（夜盤）：臺灣期貨交易所
     1) 期貨每日交易行情下載（CSV，可一次抓一個月，用來補缺漏）
     2) 期交所 OpenAPI DailyMarketReportFut（只有最新一個交易日，備援）
@@ -45,34 +45,112 @@ def save(name: str, rows: list[dict]) -> None:
     (DATA / f"{name}.json").write_text(json.dumps(rows, ensure_ascii=False, indent=0).replace("\n", ""), "utf-8")
 
 
-# ---------------------------------------------------------------- Yahoo
+# ---------------------------------------------------------------- 美股收盤（多來源備援）
+def _drop_unfinished(rows: list[dict]) -> list[dict]:
+    """今天美股還沒收盤（16:15 ET 前）的數字不是收盤價，略過"""
+    now_et = datetime.now(ET)
+    today = now_et.date().isoformat()
+    early = (now_et.hour, now_et.minute) < (16, 15)
+    return [r for r in rows if not (early and r["date"] == today)]
+
+
+def _yahoo_session() -> tuple[requests.Session, str | None]:
+    s = requests.Session()
+    s.headers.update(UA)
+    crumb = None
+    try:
+        s.get("https://fc.yahoo.com", timeout=15)  # 取得 cookie（回 404 也沒關係）
+        r = s.get("https://query2.finance.yahoo.com/v1/test/getcrumb", timeout=15)
+        if r.ok and r.text and "<" not in r.text and len(r.text) < 40:
+            crumb = r.text.strip()
+    except Exception:  # noqa: BLE001
+        pass
+    return s, crumb
+
+
+_YS: tuple[requests.Session, str | None] | None = None
+
+
 def yahoo_daily(symbol: str, rng: str = "3mo") -> list[dict]:
+    global _YS
+    if _YS is None:
+        _YS = _yahoo_session()
+    s, crumb = _YS
+    params = {"range": rng, "interval": "1d"}
+    if crumb:
+        params["crumb"] = crumb
     last_err = None
-    for host in ("query1", "query2"):
+    for host in ("query2", "query1"):
         url = f"https://{host}.finance.yahoo.com/v8/finance/chart/{requests.utils.quote(symbol)}"
         try:
-            r = requests.get(url, params={"range": rng, "interval": "1d"}, headers=UA, timeout=30)
+            r = s.get(url, params=params, timeout=30)
             r.raise_for_status()
             res = r.json()["chart"]["result"][0]
             break
         except Exception as e:  # noqa: BLE001
             last_err = e
     else:
-        raise RuntimeError(f"Yahoo {symbol} 取得失敗：{last_err}")
-
+        raise RuntimeError(f"Yahoo {symbol}：{last_err}")
     ts = res.get("timestamp") or []
     closes = res["indicators"]["quote"][0].get("close") or []
-    now_et = datetime.now(ET)
+    out = [{"date": datetime.fromtimestamp(t, ET).date().isoformat(), "close": round(float(c), 2)}
+           for t, c in zip(ts, closes) if c is not None]
+    return _drop_unfinished(out)
+
+
+def nasdaq_daily(symbol: str, assetclass: str) -> list[dict]:
+    today = datetime.now(ET).date()
+    r = requests.get(
+        f"https://api.nasdaq.com/api/quote/{symbol}/historical",
+        params={"assetclass": assetclass, "fromdate": (today - timedelta(days=45)).isoformat(),
+                "todate": today.isoformat(), "limit": 60},
+        headers={**UA, "Accept": "application/json, text/plain, */*",
+                 "Origin": "https://www.nasdaq.com", "Referer": "https://www.nasdaq.com/"},
+        timeout=30,
+    )
+    r.raise_for_status()
+    rows = ((r.json().get("data") or {}).get("tradesTable") or {}).get("rows") or []
     out = []
-    for t, c in zip(ts, closes):
-        if c is None:
-            continue
-        d = datetime.fromtimestamp(t, ET).date()
-        # 今天美股還沒收盤（16:15 ET 前）的數字不是收盤價，略過
-        if d == now_et.date() and (now_et.hour, now_et.minute) < (16, 15):
-            continue
-        out.append({"date": d.isoformat(), "close": round(float(c), 2)})
-    return out
+    for row in rows:
+        m, d, y = str(row.get("date", "")).split("/")
+        c = _num(str(row.get("close", "")).replace("$", ""))
+        if c is not None:
+            out.append({"date": f"{y}-{int(m):02d}-{int(d):02d}", "close": round(c, 2)})
+    if not out:
+        raise RuntimeError(f"Nasdaq {symbol}：沒有資料")
+    return _drop_unfinished(out)
+
+
+def stooq_daily(symbol: str) -> list[dict]:
+    r = requests.get("https://stooq.com/q/d/l/", params={"s": symbol, "i": "d"}, headers=UA, timeout=30)
+    r.raise_for_status()
+    rows = list(csv.DictReader(io.StringIO(r.text)))
+    out = [{"date": x["Date"], "close": round(float(x["Close"]), 2)} for x in rows[-60:]
+           if x.get("Date") and _num(x.get("Close")) is not None]
+    if not out:
+        raise RuntimeError(f"Stooq {symbol}：沒有資料（{r.text[:60]!r}）")
+    return _drop_unfinished(out)
+
+
+US_SOURCES = {
+    "sox": [("Yahoo", lambda: yahoo_daily("^SOX")), ("Nasdaq", lambda: nasdaq_daily("SOX", "index")),
+            ("Stooq", lambda: stooq_daily("^sox"))],
+    "tsm": [("Yahoo", lambda: yahoo_daily("TSM")), ("Nasdaq", lambda: nasdaq_daily("TSM", "stocks")),
+            ("Stooq", lambda: stooq_daily("tsm.us"))],
+}
+
+
+def us_daily(name: str) -> list[dict]:
+    errs = []
+    for label, fn in US_SOURCES[name]:
+        try:
+            rows = sorted(fn(), key=lambda r: r["date"])
+            print(f"{name}: 取自 {label}，最新 {rows[-1] if rows else None}")
+            return rows
+        except Exception as e:  # noqa: BLE001
+            errs.append(f"{label} {e}")
+            print(f"{name}: {label} 失敗 {e}")
+    raise RuntimeError("；".join(errs))
 
 
 def merge_close(name: str, fresh: list[dict], tol: float) -> None:
@@ -259,11 +337,13 @@ def main() -> int:
     ok = 0
     for name, sym, tol in (("sox", "^SOX", 0.6), ("tsm", "TSM", 0.06)):
         try:
-            merge_close(name, yahoo_daily(sym), tol)
+            merge_close(name, us_daily(name), tol)
             ok += 1
         except Exception as e:  # noqa: BLE001
             warnings.append(f"{name} 失敗：{e}")
+    n_before = len(warnings)
     update_txf()
+    txf_ok = not any(w.startswith("期交所 OpenAPI 也失敗") for w in warnings[n_before:])
 
     meta = {
         "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -272,7 +352,8 @@ def main() -> int:
     }
     (DATA / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), "utf-8")
     print(json.dumps(meta, ensure_ascii=False, indent=1))
-    return 0 if ok else 1
+    # 只要有任何一項成功就回傳 0，讓已抓到的資料能提交；全部失敗才回 1（GitHub 會寄失敗通知）
+    return 0 if (ok or txf_ok) else 1
 
 
 if __name__ == "__main__":
