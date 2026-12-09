@@ -1,11 +1,16 @@
 {
- "updated_at": "2026-12-08T20:48:04+00:00",
+ "updated_at": "2026-12-09T07:05:39+00:00",
  "added": {
-  "sox": [],
-  "tsm": [],
+  "sox": [
+   "2026-12-08"
+  ],
+  "tsm": [
+   "2026-12-08"
+  ],
   "txf": []
  },
  "warnings": [
-  "期交所 CSV 失敗，改用 OpenAPI：'list' object has no attribute 'strip'"
+  "期交所 CSV 失敗，改用 OpenAPI：'list' object has no attribute 'strip'",
+  "txf 和既有資料沒有任何一筆收盤吻合，請人工確認期交所資料"
  ]
 }
