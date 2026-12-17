@@ -1,11 +1,13 @@
 {
- "updated_at": "2026-12-17T02:46:25+00:00",
+ "updated_at": "2026-12-17T15:21:15+00:00",
  "added": {
   "sox": [],
   "tsm": [],
   "txf": []
  },
  "warnings": [
+  "sox 失敗：Yahoo Yahoo ^SOX：429 Client Error: Too Many Requests for url: https://query1.finance.yahoo.com/v8/finance/chart/%5ESOX?range=3mo&interval=1d；Nasdaq HTTPSConnectionPool(host='api.nasdaq.com', port=443): Read timed out. (read timeout=30)；Stooq Stooq ^sox：沒有資料（'<!DOCTYPE html><html><head><meta charset=\"utf-8\"><meta name='）",
+  "tsm 失敗：Yahoo Yahoo TSM：429 Client Error: Too Many Requests for url: https://query1.finance.yahoo.com/v8/finance/chart/TSM?range=3mo&interval=1d；Nasdaq HTTPSConnectionPool(host='api.nasdaq.com', port=443): Read timed out. (read timeout=30)；Stooq Stooq tsm.us：沒有資料（'<!DOCTYPE html><html><head><meta charset=\"utf-8\"><meta name='）",
   "期交所 CSV 失敗，改用 OpenAPI：'list' object has no attribute 'strip'",
   "txf 和既有資料沒有任何一筆收盤吻合，請人工確認期交所資料"
  ]
